@@ -5,6 +5,7 @@ import {
   workspaceFor, describePlan, executePlan, updateConfig, readConfig, getPlan,
   resolveToolchain, discoverProjects,
 } from './core.js'
+import { createReleaseWebApi } from './host-api.js'
 
 export const name = 'release-kit'
 export const inject = ['tools', 'actionCards', 'skills', 'subprocess', 'workingDirectory']
@@ -76,7 +77,7 @@ export function apply(ctx) {
   // ---- Agent tools ----
   ctx.tools.register({
     name: 'release_scan',
-    description: '扫描工作区，识别 Vue / Maven（含多模块）工程，并报告可用的构建工具（yarn/npm/maven）与默认输出目录。只读，不改动任何文件。',
+    description: '扫描工作区，识别前端（Vue / React）/ Maven（含多模块）工程，并报告可用的前端构建脚本、构建工具（yarn/npm/maven）与默认输出目录。只读，不改动任何文件。',
     parameters: {
       type: 'object',
       properties: {},
@@ -99,6 +100,7 @@ export function apply(ctx) {
         projects: projects.map((p) => ({
           type: p.type, name: p.name, path: p.relative,
           ...(p.type === 'maven' ? { modules: p.modules } : {}),
+          ...(p.type !== 'maven' ? { buildScripts: p.buildScripts || [] } : {}),
         })),
       }
     },
@@ -163,7 +165,7 @@ export function apply(ctx) {
 
   ctx.tools.register({
     name: 'release_config',
-    description: '查看或修改打包配置：输出目录 outputDir、包名模板 nameTemplate（支持 {project}/{date}/{yyyyMMdd}）、工程名 projectName、基线 baselineRef、构建工具路径 toolPaths.{maven,yarn,npm,git,zip}、后端命令 backendCommand。传 action=show 查看，action=set 并在 values 中给出要修改的字段。',
+    description: '查看或修改打包配置：输出目录 outputDir、包名模板 nameTemplate（支持 {project}/{date}/{yyyyMMdd}）、工程名 projectName、基线 baselineRef、构建工具路径 toolPaths.{maven,yarn,npm,git,zip}、后端命令 backendCommand、前端构建脚本 frontendBuildScript、按工程覆盖的构建脚本 frontendBuildScripts（{"<工程相对路径>":"<脚本名>"}）。传 action=show 查看，action=set 并在 values 中给出要修改的字段。',
     parameters: {
       type: 'object',
       properties: {
@@ -214,6 +216,19 @@ export function apply(ctx) {
         abort.signal.removeEventListener('abort', onAbort)
       }
     })()),
+  })
+
+  // ---- Web GUI bridge ----
+  // Optional services: the Agent tools keep working in Hosts without a web server.
+  ctx.inject(['webServer', 'agents', 'sessionQuery'], (webCtx) => {
+    const api = createReleaseWebApi(webCtx, { tracked })
+    webCtx.effect(() => {
+      const unregister = api.register()
+      return () => {
+        unregister()
+        api.dispose()
+      }
+    }, 'release-kit: web api')
   })
 
   ctx.effect(() => async () => {

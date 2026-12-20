@@ -6,13 +6,17 @@
   "description": "Detect Vue/Maven projects in the workspace and package changed frontends, backends and SQL into a dated patch zip.",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
+    "README.md",
     "index.js",
     "core.js",
+    "host-api.js",
+    "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs/DETAIL.md",
@@ -22,6 +26,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }

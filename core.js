@@ -10,8 +10,32 @@ const DATA_DIR = path.join('ai-plan', 'release-kit')
 const CONFIG_FILE = 'config.json'
 const STATE_FILE = 'state.json'
 
+// Older builds shipped one user's Windows path as the default. Recognise it so
+// a previously saved config can be migrated to the current user's Downloads.
+const LEGACY_OUTPUT_DIR = 'C:\\Users\\CageLee\\Downloads'
+
+// Resolve the current logged-in user's Downloads directory.
+// Windows / macOS use ~/Downloads; on Linux we honour XDG_DOWNLOAD_DIR from
+// ~/.config/user-dirs.dirs (it may be localised, e.g. ~/下载) before falling
+// back to ~/Downloads.
+export function defaultOutputDir() {
+  const home = os.homedir() || process.cwd()
+  if (process.platform === 'linux') {
+    try {
+      const raw = fsSync.readFileSync(path.join(home, '.config', 'user-dirs.dirs'), 'utf8')
+      const match = raw.match(/^\s*XDG_DOWNLOAD_DIR\s*=\s*"([^"]+)"/m)
+      let value = ((match && match[1]) || '').trim()
+      if (value) {
+        value = value.replace(/^\$HOME\b/, home).replace(/^~(?=[\\/]|$)/, home)
+        if (path.isAbsolute(value)) return value
+      }
+    } catch {}
+  }
+  return path.join(home, 'Downloads')
+}
+
 export const DEFAULT_CONFIG = {
-  outputDir: 'C:\\Users\\CageLee\\Downloads',
+  outputDir: defaultOutputDir(),
   nameTemplate: '{project}-patch-{date}',
   projectName: '',
   scanDepth: 6,
@@ -19,6 +43,8 @@ export const DEFAULT_CONFIG = {
   toolPaths: { maven: '', yarn: '', npm: '', git: '', zip: '' },
   backendCommand: 'clean package -DskipTests -T 1C',
   frontendBuildScript: 'build',
+  // Per-project override: { "<project relative path>": "<npm script name>" }.
+  frontendBuildScripts: {},
 }
 
 const plans = new Map()
@@ -28,6 +54,68 @@ export function workspaceFor(ctx, agent) {
     if (agent && agent.session) return ctx.workingDirectory.get(agent.session)
   } catch {}
   return ctx.workingDirectory.defaultDirectory
+}
+
+const CONFIG_STRING_FIELDS = [
+  'outputDir', 'nameTemplate', 'projectName', 'baselineRef', 'backendCommand', 'frontendBuildScript',
+]
+const CONFIG_REQUIRED_FIELDS = new Set(['outputDir', 'nameTemplate', 'backendCommand', 'frontendBuildScript'])
+const TOOL_PATH_FIELDS = ['maven', 'yarn', 'npm', 'git', 'zip']
+const CONFIG_FIELDS = new Set([...CONFIG_STRING_FIELDS, 'scanDepth', 'toolPaths', 'frontendBuildScripts'])
+
+// Validate and normalize a partial config patch. Keeping this in core makes the
+// Agent tool and the visual settings panel share the same rules.
+export function normalizeConfigPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('配置修改必须是一个对象。')
+  }
+  const normalized = {}
+  for (const key of Object.keys(patch)) {
+    if (!CONFIG_FIELDS.has(key)) throw new Error(`不支持的配置项: ${key}`)
+  }
+  for (const key of CONFIG_STRING_FIELDS) {
+    if (!(key in patch)) continue
+    if (typeof patch[key] !== 'string') throw new Error(`配置项 ${key} 必须是字符串。`)
+    const value = patch[key].trim()
+    if (value.includes('\0')) throw new Error(`配置项 ${key} 不能包含空字符。`)
+    if (CONFIG_REQUIRED_FIELDS.has(key) && !value) throw new Error(`配置项 ${key} 不能为空。`)
+    normalized[key] = value
+  }
+  if ('scanDepth' in patch) {
+    if (!Number.isInteger(patch.scanDepth) || patch.scanDepth < 1 || patch.scanDepth > 12) {
+      throw new Error('扫描深度 scanDepth 必须是 1 到 12 之间的整数。')
+    }
+    normalized.scanDepth = patch.scanDepth
+  }
+  if ('toolPaths' in patch) {
+    const tools = patch.toolPaths
+    if (!tools || typeof tools !== 'object' || Array.isArray(tools)) {
+      throw new Error('toolPaths 必须是一个对象。')
+    }
+    normalized.toolPaths = {}
+    for (const key of Object.keys(tools)) {
+      if (!TOOL_PATH_FIELDS.includes(key)) throw new Error(`不支持的工具路径: ${key}`)
+      if (typeof tools[key] !== 'string') throw new Error(`工具路径 ${key} 必须是字符串。`)
+      const value = tools[key].trim()
+      if (value.includes('\0')) throw new Error(`工具路径 ${key} 不能包含空字符。`)
+      normalized.toolPaths[key] = value
+    }
+  }
+  if ('frontendBuildScripts' in patch) {
+    const map = patch.frontendBuildScripts
+    if (!map || typeof map !== 'object' || Array.isArray(map)) {
+      throw new Error('frontendBuildScripts 必须是一个对象。')
+    }
+    normalized.frontendBuildScripts = {}
+    for (const [key, value] of Object.entries(map)) {
+      if (!key.trim()) throw new Error('frontendBuildScripts 的工程路径不能为空。')
+      if (typeof value !== 'string') throw new Error(`工程 ${key} 的构建脚本必须是字符串。`)
+      const script = value.trim()
+      if (script.includes('\0')) throw new Error('构建脚本不能包含空字符。')
+      normalized.frontendBuildScripts[key.trim()] = script
+    }
+  }
+  return normalized
 }
 
 function dataDir(workspace) { return path.join(workspace, DATA_DIR) }
@@ -46,16 +134,24 @@ async function writeJson(file, value) {
 
 export async function loadConfig(workspace) {
   const stored = await readJson(path.join(dataDir(workspace), CONFIG_FILE), {})
-  const cfg = { ...structuredClone(DEFAULT_CONFIG), ...stored }
-  cfg.toolPaths = { ...DEFAULT_CONFIG.toolPaths, ...(stored.toolPaths || {}) }
+  const defaults = structuredClone(DEFAULT_CONFIG)
+  const cfg = { ...defaults, ...stored }
+  // Migrate the old hardcoded path (or an empty value) to this user's Downloads.
+  if (!cfg.outputDir || cfg.outputDir === LEGACY_OUTPUT_DIR) cfg.outputDir = defaults.outputDir
+  cfg.toolPaths = { ...defaults.toolPaths, ...(stored.toolPaths || {}) }
+  cfg.frontendBuildScripts = { ...defaults.frontendBuildScripts, ...(stored.frontendBuildScripts || {}) }
   return cfg
 }
 
 export async function saveConfig(workspace, patch) {
   const file = path.join(dataDir(workspace), CONFIG_FILE)
-  const current = { ...structuredClone(DEFAULT_CONFIG), ...(await readJson(file, {})) }
-  for (const [key, value] of Object.entries(patch)) {
+  const defaults = structuredClone(DEFAULT_CONFIG)
+  const stored = await readJson(file, {})
+  const current = { ...defaults, ...stored }
+  if (!current.outputDir || current.outputDir === LEGACY_OUTPUT_DIR) current.outputDir = defaults.outputDir
+  for (const [key, value] of Object.entries(normalizeConfigPatch(patch))) {
     if (key === 'toolPaths') current.toolPaths = { ...current.toolPaths, ...value }
+    else if (key === 'frontendBuildScripts') current.frontendBuildScripts = { ...current.frontendBuildScripts, ...value }
     else current[key] = value
   }
   await writeJson(file, current)
@@ -123,7 +219,7 @@ async function findRepoRoot(ctx, gitExe, workspace, signal) {
   } catch { return null }
 }
 
-// Discover Vue and Maven projects under root, bounded by depth.
+// Discover frontend (Vue / React) and Maven projects under root, bounded by depth.
 export async function discoverProjects(root, config, signal) {
   const projects = []
   const maxDepth = Math.max(1, config.scanDepth || 6)
@@ -154,12 +250,19 @@ export async function discoverProjects(root, config, signal) {
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) }
       const isVue = !!(deps.vue || deps.vite || deps.nuxt || deps['@vue/cli-service'] ||
         names.has('vue.config.js') || [...names].some((n) => /^vite\.config\./.test(n)))
-      if (isVue) {
+      const isReact = !!(deps.react || deps['react-dom'] || deps.dva || deps.umi ||
+        deps.next || deps.roadhog || names.has('.webpackrc') ||
+        names.has('.roadhogrc') || names.has('.roadhogrc.js'))
+      if (isVue || isReact) {
+        const scripts = (pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts))
+          ? pkg.scripts : {}
+        const buildScripts = Object.keys(scripts).filter((name) => /^build/i.test(name))
         projects.push({
-          type: 'vue', dir, relative: path.relative(root, dir) || '.',
+          type: isVue ? 'vue' : 'react', dir, relative: path.relative(root, dir) || '.',
           name: pkg.name || path.basename(dir),
           hasYarnLock: names.has('yarn.lock'),
           hasPackageLock: names.has('package-lock.json') || names.has('pnpm-lock.yaml'),
+          buildScripts,
         })
       }
     }
@@ -172,6 +275,29 @@ export async function discoverProjects(root, config, signal) {
 
   await walk(root, 0)
   return projects
+}
+
+// Collect every .sql file under root (bounded by scanDepth, skipping build
+// output dirs). Used by force mode, where git change detection is bypassed.
+async function discoverSqlFiles(root, config, signal) {
+  const maxDepth = Math.max(1, config.scanDepth || 6)
+  const skip = new Set(['node_modules', '.git', 'dist', 'target', 'build', 'out', 'ai-plan', '.idea', '.vscode', '.mvn'])
+  const found = []
+  async function walk(dir, depth) {
+    if (signal?.aborted || depth > maxDepth) return
+    let entries
+    try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
+    for (const e of entries) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!skip.has(e.name)) await walk(p, depth + 1)
+      } else if (/\.sql$/i.test(e.name)) {
+        found.push(p)
+      }
+    }
+  }
+  await walk(root, 0)
+  return found
 }
 
 function isUnder(file, dir, root) {
@@ -208,7 +334,7 @@ export async function resolveToolchain(ctx, config, signal) {
 export function getPlan(id) { return plans.get(id) || null }
 
 // Build a release plan without mutating anything.
-export async function planRelease(ctx, { workspace, since, agent, signal } = {}) {
+export async function planRelease(ctx, { workspace, since, agent, signal, force = false } = {}) {
   const ws = workspace || workspaceFor(ctx, agent)
   const config = await loadConfig(ws)
   const tc = await resolveToolchain(ctx, config, signal)
@@ -253,13 +379,19 @@ export async function planRelease(ctx, { workspace, since, agent, signal } = {})
 
   for (const p of projects) {
     p.changedFiles = changedFiles.filter((f) => isUnder(path.join(root, f), p.dir, root))
-    p.changed = p.changedFiles.length > 0
+    p.changed = force ? true : p.changedFiles.length > 0
     if (p.type === 'maven') {
       p.buildTool = tc.maven ? 'mvn' : 'maven (未找到)'
       p.buildCmd = tc.maven ? `mvn ${config.backendCommand}` : ''
     } else {
+      const detected = Array.isArray(p.buildScripts) ? p.buildScripts : []
+      const chosen = config.frontendBuildScripts?.[p.relative]
+      const script = chosen && detected.includes(chosen)
+        ? chosen
+        : (detected[0] || config.frontendBuildScript || 'build')
+      p.buildScript = script
       p.buildTool = tc.frontend.name
-      p.buildCmd = tc.frontend.name === 'yarn' ? 'yarn build' : 'npm run build'
+      p.buildCmd = tc.frontend.name === 'yarn' ? `yarn ${script}` : `npm run ${script}`
     }
   }
 
@@ -277,10 +409,12 @@ export async function planRelease(ctx, { workspace, since, agent, signal } = {})
 
   // Aggregator poms (packaging=pom) produce no jar; they only trigger their modules.
   const changedProjects = projects.filter((p) => p.changed && !(p.type === 'maven' && p.isAggregator))
-  const sqlFiles = changedFiles
-    .filter((f) => /\.sql$/i.test(f))
-    .map((f) => path.join(root, f))
-    .filter((f) => fsSync.existsSync(f))
+  const sqlFiles = force
+    ? await discoverSqlFiles(root, config, signal)
+    : changedFiles
+        .filter((f) => /\.sql$/i.test(f))
+        .map((f) => path.join(root, f))
+        .filter((f) => fsSync.existsSync(f))
 
   const projName = config.projectName || (repoRoot ? path.basename(repoRoot) : path.basename(ws))
   const date = shanghaiDate()
@@ -293,7 +427,7 @@ export async function planRelease(ctx, { workspace, since, agent, signal } = {})
     commits, changedFiles, worktreeFiles,
     projects: projects.map(({ pom, ...rest }) => rest),
     changedProjects, sqlFiles,
-    packageName, outputPath, outputDir: config.outputDir,
+    packageName, outputPath, outputDir: config.outputDir, force,
     toolchain: tc, config, warnings,
     createdAt: new Date().toISOString(),
   }
@@ -313,11 +447,13 @@ function summarizePlan(plan) {
     changedFileCount: plan.changedFiles.length,
     changedModules: plan.changedProjects.map((p) => ({
       type: p.type, name: p.name, path: p.relative, buildTool: p.buildTool, buildCmd: p.buildCmd,
+      buildScript: p.buildScript || '',
     })),
     sqlFiles: plan.sqlFiles.map((f) => path.relative(plan.root, f)),
     detectedProjects: plan.projects.length,
     packageName: plan.packageName,
     outputPath: plan.outputPath,
+    force: !!plan.force,
     frontend: plan.toolchain.frontend.name,
     maven: plan.toolchain.maven ? 'available' : 'missing',
     warnings: plan.warnings,
@@ -337,12 +473,19 @@ async function makeZip(ctx, zipExe, srcDir, outFile, cwd, signal) {
 }
 
 // Execute the build + patch packaging for a stored plan id.
-export async function executePlan(ctx, { planId, agent, signal } = {}) {
+export async function executePlan(ctx, { planId, agent, signal, onProgress } = {}) {
   const plan = plans.get(planId) || await planRelease(ctx, { workspace: workspaceFor(ctx, agent), agent, signal })
   const { config, toolchain: tc, root } = plan
+  const progress = (event) => {
+    try {
+      onProgress?.({ at: new Date().toISOString(), ...event })
+    } catch {}
+  }
   if (!tc.zip) throw new Error('未找到可用的 zip 工具（tar.exe）。')
   if (plan.changedProjects.length === 0 && plan.sqlFiles.length === 0) {
-    return { planId: plan.id, ok: true, skipped: true, reason: '没有检测到需要打包的改动。', outputPath: plan.outputPath }
+    const reason = plan.force ? '未识别到可打包的工程或 SQL 文件。' : '没有检测到需要打包的改动。'
+    progress({ stage: 'done', level: 'success', message: reason })
+    return { planId: plan.id, ok: true, skipped: true, reason, outputPath: plan.outputPath }
   }
 
   const workDir = path.join(dataDir(plan.workspace), 'staging', plan.id)
@@ -355,25 +498,33 @@ export async function executePlan(ctx, { planId, agent, signal } = {}) {
   await fs.mkdir(sqlDir, { recursive: true })
 
   const log = []
+  progress({ stage: 'prepare', message: `开始打包 ${plan.packageName}，正在准备构建目录。` })
   for (const p of plan.changedProjects) {
     if (signal?.aborted) throw new Error('打包已取消。')
-    if (p.type === 'vue') {
+    if (p.type !== 'maven') {
       const exe = tc.frontend.exe
+      const script = p.buildScript || config.frontendBuildScript || 'build'
       const args = tc.frontend.name === 'yarn'
-        ? ['build']
-        : ['run', config.frontendBuildScript || 'build']
-      log.push(`[前端] ${p.name}: ${tc.frontend.name} ${args.join(' ')} @ ${p.relative}`)
+        ? [script]
+        : ['run', script]
+      const startLine = `[前端] ${p.name}: ${tc.frontend.name} ${args.join(' ')} @ ${p.relative}`
+      log.push(startLine)
+      progress({ stage: 'frontend', level: 'info', project: p.name, message: startLine })
       const r = await run(ctx, [exe, ...args], p.dir, signal)
       if (r.exitCode !== 0) throw new Error(`前端构建失败 ${p.name}: ${(r.err || r.out).trim()}`)
       const distDir = path.join(p.dir, 'dist')
       if (!fsSync.existsSync(distDir)) throw new Error(`前端构建未产出 dist 目录: ${p.dir}`)
       const zipPath = path.join(frontendDir, `${p.name}-dist.zip`)
       await makeZip(ctx, tc.zip, distDir, zipPath, p.dir, signal)
-      log.push(`[前端] 已压缩 dist -> ${path.basename(zipPath)}`)
+      const doneLine = `[前端] ${p.name} 构建完成，已压缩 dist -> ${path.basename(zipPath)}`
+      log.push(doneLine)
+      progress({ stage: 'frontend', level: 'success', project: p.name, message: doneLine })
     } else {
       if (!tc.maven) throw new Error('未找到 Maven，无法构建后端。')
       const args = (config.backendCommand || 'clean package -DskipTests -T 1C').split(/\s+/).filter(Boolean)
-      log.push(`[后端] ${p.name}: mvn ${args.join(' ')} @ ${p.relative}`)
+      const startLine = `[后端] ${p.name}: mvn ${args.join(' ')} @ ${p.relative}`
+      log.push(startLine)
+      progress({ stage: 'backend', level: 'info', project: p.name, message: startLine })
       const r = await run(ctx, [tc.maven, ...args], p.dir, signal)
       if (r.exitCode !== 0) throw new Error(`后端构建失败 ${p.name}: ${(r.err || r.out).trim()}`)
       const target = path.join(p.dir, 'target')
@@ -381,13 +532,17 @@ export async function executePlan(ctx, { planId, agent, signal } = {}) {
         f.endsWith('.jar') && !/-sources|-javadoc|-tests\.jar$/.test(f) && !/^original-/.test(f))
       if (!jars.length) throw new Error(`后端未产出 jar: ${p.dir}`)
       for (const jar of jars) await fs.copyFile(path.join(target, jar), path.join(backendDir, jar))
-      log.push(`[后端] 已收集 ${jars.length} 个 jar`)
+      const doneLine = `[后端] ${p.name} 构建完成，已收集 ${jars.length} 个 jar`
+      log.push(doneLine)
+      progress({ stage: 'backend', level: 'success', project: p.name, message: doneLine })
     }
   }
 
   for (const f of plan.sqlFiles) {
     await fs.copyFile(f, path.join(sqlDir, path.basename(f)))
-    log.push(`[SQL] ${path.relative(root, f)}`)
+    const line = `[SQL] ${path.relative(root, f)}`
+    log.push(line)
+    progress({ stage: 'sql', level: 'info', message: line })
   }
 
   const manifest = {
@@ -396,13 +551,19 @@ export async function executePlan(ctx, { planId, agent, signal } = {}) {
     project: plan.projectName,
     baseline: plan.baseline,
     headCommit: plan.headCommit,
+    force: !!plan.force,
     commits: plan.commits,
     changedFiles: plan.changedFiles,
-    modules: plan.changedProjects.map((p) => ({ type: p.type, name: p.name, path: p.relative, buildTool: p.buildTool })),
+    modules: plan.changedProjects.map((p) => ({
+      type: p.type, name: p.name, path: p.relative, buildTool: p.buildTool,
+      buildScript: p.buildScript || '',
+    })),
     sqlFiles: plan.sqlFiles.map((f) => path.relative(root, f)),
   }
   await writeJson(path.join(workDir, 'manifest.json'), manifest)
+  progress({ stage: 'package', level: 'info', message: '正在生成发布包…' })
   await makeZip(ctx, tc.zip, workDir, plan.outputPath, plan.workspace, signal)
+  progress({ stage: 'package', level: 'success', message: `发布包已生成: ${plan.outputPath}` })
 
   // Record baseline so the next run starts from this commit.
   if (plan.repoRoot && plan.headCommit) {
@@ -414,8 +575,10 @@ export async function executePlan(ctx, { planId, agent, signal } = {}) {
       lastWorktreeFiles: plan.worktreeFiles,
     }
     await saveState(plan.workspace, state)
+    progress({ stage: 'baseline', level: 'success', message: `打包基线已更新: ${plan.headCommit.slice(0, 10)}` })
   }
 
+  progress({ stage: 'done', level: 'success', message: `打包完成: ${plan.packageName}` })
   return { planId: plan.id, ok: true, skipped: false, outputPath: plan.outputPath, packageName: plan.packageName, log }
 }
 
