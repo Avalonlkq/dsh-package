@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Release kit",
+    "description": "Detect Vue and Maven projects in the workspace, then package changed frontends, backends and SQL into a production patch zip.",
+    "detail": "docs/DETAIL.md"
+  }
+}

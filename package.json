@@ -1,0 +1,27 @@
+{
+  "name": "@local/release-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Detect Vue/Maven projects in the workspace and package changed frontends, backends and SQL into a dated patch zip.",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "core.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "skills/release-patch.md",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

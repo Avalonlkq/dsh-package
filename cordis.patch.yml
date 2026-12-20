@@ -1,0 +1,4 @@
+- insert:
+    - id: release-kit
+      name: '@local/release-kit'
+      config: {}

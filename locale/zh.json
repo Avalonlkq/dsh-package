@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "发布打包工具",
+    "description": "识别工作区内的 Vue 与 Maven 工程，把最近改动的前端、后端与 SQL 打成生产发布 patch 包。",
+    "detail": "docs/DETAIL.md"
+  }
+}
