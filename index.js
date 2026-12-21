@@ -221,7 +221,7 @@ export function apply(ctx) {
   // ---- Web GUI bridge ----
   // Optional services: the Agent tools keep working in Hosts without a web server.
   ctx.inject(['webServer', 'agents', 'sessionQuery'], (webCtx) => {
-    const api = createReleaseWebApi(webCtx, { tracked })
+    const api = createReleaseWebApi(webCtx, { tracked, hostCtx: ctx })
     webCtx.effect(() => {
       const unregister = api.register()
       return () => {

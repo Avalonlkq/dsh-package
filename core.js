@@ -45,6 +45,12 @@ export const DEFAULT_CONFIG = {
   frontendBuildScript: 'build',
   // Per-project override: { "<project relative path>": "<npm script name>" }.
   frontendBuildScripts: {},
+  // Per-role dev service selection & command. Empty project/command means the
+  // value auto-detected from the workspace (package.json / pom.xml) is used.
+  devServices: {
+    frontend: { project: '', command: '' },
+    backend: { project: '', command: '' },
+  },
 }
 
 const plans = new Map()
@@ -61,7 +67,7 @@ const CONFIG_STRING_FIELDS = [
 ]
 const CONFIG_REQUIRED_FIELDS = new Set(['outputDir', 'nameTemplate', 'backendCommand', 'frontendBuildScript'])
 const TOOL_PATH_FIELDS = ['maven', 'yarn', 'npm', 'git', 'zip']
-const CONFIG_FIELDS = new Set([...CONFIG_STRING_FIELDS, 'scanDepth', 'toolPaths', 'frontendBuildScripts'])
+const CONFIG_FIELDS = new Set([...CONFIG_STRING_FIELDS, 'scanDepth', 'toolPaths', 'frontendBuildScripts', 'devServices'])
 
 // Validate and normalize a partial config patch. Keeping this in core makes the
 // Agent tool and the visual settings panel share the same rules.
@@ -115,6 +121,29 @@ export function normalizeConfigPatch(patch) {
       normalized.frontendBuildScripts[key.trim()] = script
     }
   }
+  if ('devServices' in patch) {
+    const services = patch.devServices
+    if (!services || typeof services !== 'object' || Array.isArray(services)) {
+      throw new Error('devServices 必须是一个对象。')
+    }
+    normalized.devServices = {}
+    for (const role of ['frontend', 'backend']) {
+      const entry = services[role]
+      if (entry === undefined) continue
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`devServices.${role} 必须是一个对象。`)
+      }
+      const normalizedEntry = {}
+      for (const key of ['project', 'command']) {
+        if (!(key in entry)) continue
+        if (typeof entry[key] !== 'string') throw new Error(`devServices.${role}.${key} 必须是字符串。`)
+        const value = entry[key].trim()
+        if (value.includes('\0')) throw new Error(`devServices.${role}.${key} 不能包含空字符。`)
+        normalizedEntry[key] = value
+      }
+      normalized.devServices[role] = normalizedEntry
+    }
+  }
   return normalized
 }
 
@@ -140,6 +169,10 @@ export async function loadConfig(workspace) {
   if (!cfg.outputDir || cfg.outputDir === LEGACY_OUTPUT_DIR) cfg.outputDir = defaults.outputDir
   cfg.toolPaths = { ...defaults.toolPaths, ...(stored.toolPaths || {}) }
   cfg.frontendBuildScripts = { ...defaults.frontendBuildScripts, ...(stored.frontendBuildScripts || {}) }
+  cfg.devServices = {
+    frontend: { ...defaults.devServices.frontend, ...(stored.devServices?.frontend || {}) },
+    backend: { ...defaults.devServices.backend, ...(stored.devServices?.backend || {}) },
+  }
   return cfg
 }
 
@@ -152,6 +185,12 @@ export async function saveConfig(workspace, patch) {
   for (const [key, value] of Object.entries(normalizeConfigPatch(patch))) {
     if (key === 'toolPaths') current.toolPaths = { ...current.toolPaths, ...value }
     else if (key === 'frontendBuildScripts') current.frontendBuildScripts = { ...current.frontendBuildScripts, ...value }
+    else if (key === 'devServices') {
+      current.devServices = {
+        frontend: { ...(current.devServices?.frontend || {}), ...(value.frontend || {}) },
+        backend: { ...(current.devServices?.backend || {}), ...(value.backend || {}) },
+      }
+    }
     else current[key] = value
   }
   await writeJson(file, current)
@@ -237,10 +276,13 @@ export async function discoverProjects(root, config, signal) {
       const artifact = (pom.match(/<artifactId>\s*([^<]+?)\s*<\/artifactId>/) || [])[1] || path.basename(dir)
       const modules = [...pom.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)].map((m) => m[1])
       const packaging = (pom.match(/<packaging>\s*([^<]+?)\s*<\/packaging>/) || [])[1] || 'jar'
+      const isSpringBoot = /spring-boot-maven-plugin|spring-boot-starter-parent/.test(pom)
       projects.push({
         type: 'maven', dir, relative: path.relative(root, dir) || '.',
         name: artifact, modules, pom,
         isAggregator: packaging === 'pom' && modules.length > 0,
+        isSpringBoot,
+        devScripts: isSpringBoot ? ['spring-boot:run'] : [],
       })
     }
 
@@ -257,12 +299,14 @@ export async function discoverProjects(root, config, signal) {
         const scripts = (pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts))
           ? pkg.scripts : {}
         const buildScripts = Object.keys(scripts).filter((name) => /^build/i.test(name))
+        const devScripts = Object.keys(scripts).filter((name) => /^(dev|start|serve)$/i.test(name))
         projects.push({
           type: isVue ? 'vue' : 'react', dir, relative: path.relative(root, dir) || '.',
           name: pkg.name || path.basename(dir),
           hasYarnLock: names.has('yarn.lock'),
           hasPackageLock: names.has('package-lock.json') || names.has('pnpm-lock.yaml'),
           buildScripts,
+          devScripts,
         })
       }
     }
@@ -329,6 +373,52 @@ export async function resolveToolchain(ctx, config, signal) {
   // Frontend: yarn only when available, otherwise npm.
   const frontend = yarn ? { name: 'yarn', exe: yarn } : { name: 'npm', exe: npm }
   return { git: gitExe, maven, yarn, npm, zip, frontend }
+}
+
+// Pick the best dev start command for a project from the scripts/tools we found.
+// Returns { project, command, source } or null when no sensible default exists.
+export function suggestDevService(role, projects, config, toolchain) {
+  const selected = (config.devServices && config.devServices[role]) || {}
+  const candidates = projects.filter((p) => (
+    role === 'backend' ? p.type === 'maven' : (p.type === 'vue' || p.type === 'react')
+  ))
+  const byRelative = (rel) => candidates.find((p) => p.relative === rel) || null
+  const project = byRelative(selected.project) || candidates[0] || null
+  if (!project) return null
+
+  let command = selected.command || ''
+  let source = command ? 'custom' : 'auto'
+  if (!command) {
+    if (role === 'backend') {
+      command = 'mvn spring-boot:run'
+    } else {
+      const script = (project.devScripts || []).find((s) => /^dev$/i.test(s))
+        || (project.devScripts || []).find((s) => /^start$/i.test(s))
+        || (project.devScripts || [])[0]
+      if (script) {
+        const exe = toolchain?.frontend?.name === 'yarn' ? 'yarn' : 'npm'
+        command = exe === 'yarn' ? `yarn ${script}` : `npm run ${script}`
+      }
+    }
+  }
+  if (!command) return null
+  return { project, command, source }
+}
+
+// Turn a configured command string into argv, resolving the leading tool to a
+// real executable via the toolchain. Falls back to the raw token for unknown
+// tools (e.g. a direct binary path). Only the first token is resolved so
+// arguments such as `run dev` or `spring-boot:run` stay intact.
+export function commandToArgv(command, toolchain) {
+  const tokens = String(command || '').trim().split(/\s+/).filter(Boolean)
+  if (!tokens.length) throw new Error('启动命令为空。')
+  const [tool, ...args] = tokens
+  const tc = toolchain || {}
+  let exe = tool
+  if (/^(npm|npx)$/i.test(tool) && tc.npm) exe = tc.npm
+  else if (/^yarn$/i.test(tool) && tc.yarn) exe = tc.yarn
+  else if (/^mvnw?$/i.test(tool) && tc.maven) exe = tc.maven
+  return [exe, ...args]
 }
 
 export function getPlan(id) { return plans.get(id) || null }

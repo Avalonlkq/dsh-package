@@ -3,7 +3,9 @@
 import path from 'node:path'
 import {
   readConfig, updateConfig, resolveToolchain, discoverProjects, describePlan, executePlan,
+  suggestDevService, commandToArgv,
 } from './core.js'
+import { createDevServerManager } from './devserver.js'
 
 export const API_PREFIX = '/api/release-kit'
 
@@ -84,6 +86,8 @@ function projectSummary(project) {
     buildCmd: project.buildCmd || '',
     buildScript: project.buildScript || '',
     buildScripts: Array.isArray(project.buildScripts) ? project.buildScripts : [],
+    devScripts: Array.isArray(project.devScripts) ? project.devScripts : [],
+    isSpringBoot: !!project.isSpringBoot,
   }
 }
 
@@ -109,11 +113,12 @@ function historyEntry(job) {
  * abort web-started builds; the caller can pass the tracked() helper so unload
  * waits for the subprocess trees to be drained.
  */
-export function createReleaseWebApi(ctx, { tracked = (task) => task } = {}) {
+export function createReleaseWebApi(ctx, { tracked = (task) => task, hostCtx = ctx } = {}) {
   /** @type {Map<string, any>} */ const jobs = new Map()
   /** @type {Map<string, any>} */ const activeJobs = new Map()
   /** @type {Map<string, any[]>} */ const history = new Map()
   /** @type {Map<string, AbortController>} */ const controllers = new Map()
+  const devServer = createDevServerManager(hostCtx)
   let sequence = 0
 
   const keyOf = (workspace) => path.resolve(workspace).toLowerCase()
@@ -297,6 +302,166 @@ export function createReleaseWebApi(ctx, { tracked = (task) => task } = {}) {
     return { plan: await describePlan(ctx, { workspace, since: since || undefined, force: !!force }) }
   }
 
+  async function resolveDevSpec(workspace, role, body) {
+    const config = await readConfig(ctx, { workspace })
+    const tc = await resolveToolchain(ctx, config)
+    const projects = await discoverProjects(workspace, config)
+    const suggestion = suggestDevService(role, projects, config, tc)
+    const selected = (config.devServices && config.devServices[role]) || {}
+    const bodyProject = typeof body?.project === 'string' ? body.project.trim() : ''
+    const bodyCommand = typeof body?.command === 'string' ? body.command.trim() : ''
+    const projectRel = bodyProject || selected.project || suggestion?.project?.relative || ''
+    const command = bodyCommand || selected.command || suggestion?.command || ''
+    if (!command) {
+      throw new ApiError(400, 'NO_DEV_COMMAND', '未找到可用的启动命令，请在卡片中填写后再启动。')
+    }
+    const project = projects.find((item) => item.relative === projectRel) || suggestion?.project || null
+    return {
+      project: projectRel,
+      projectPath: project?.relative || '',
+      projectName: project?.name || '',
+      command,
+      cwd: project?.dir || path.resolve(workspace),
+      argv: commandToArgv(command, tc),
+    }
+  }
+
+  async function handleDevState(workspace, since) {
+    const config = await readConfig(ctx, { workspace })
+    let tc = null
+    let toolchainError = ''
+    try {
+      tc = await resolveToolchain(ctx, config)
+    } catch (error) {
+      toolchainError = errorMessage(error)
+    }
+    let projects = []
+    try {
+      projects = await discoverProjects(workspace, config)
+    } catch (error) {
+      toolchainError = toolchainError || errorMessage(error)
+    }
+    const suggestions = {}
+    for (const role of ['frontend', 'backend']) {
+      const suggestion = suggestDevService(role, projects, config, tc)
+      suggestions[role] = suggestion
+        ? {
+          project: suggestion.project.relative,
+          projectName: suggestion.project.name,
+          command: suggestion.command,
+          source: suggestion.source,
+        }
+        : null
+    }
+    const candidates = {
+      frontend: projects.filter((p) => p.type === 'vue' || p.type === 'react').map(projectSummary),
+      backend: projects.filter((p) => p.type === 'maven').map(projectSummary),
+    }
+    return {
+      workspace,
+      config: config.devServices,
+      suggestions,
+      candidates,
+      toolchain: toolchainSummary(tc),
+      toolchainError,
+      services: devServer.state(workspace, since),
+      polledAt: new Date().toISOString(),
+    }
+  }
+
+  function compactService(view) {
+    if (!view) return null
+    return {
+      role: view.role,
+      project: view.project,
+      projectPath: view.projectPath,
+      status: view.status,
+      ready: !!view.ready,
+      portUnknown: !!view.portUnknown,
+      portUnreachable: !!view.portUnreachable,
+      url: view.url || '',
+      port: view.port ?? null,
+    }
+  }
+
+  function overviewForWorkspace(workspace) {
+    const key = keyOf(workspace)
+    const state = devServer.state(workspace, 0)
+    const services = {
+      frontend: compactService(state.frontend),
+      backend: compactService(state.backend),
+    }
+    const job = activeJobs.get(key) || null
+    const build = job ? { id: job.id, status: job.status, stage: job.stage, force: !!job.force } : null
+    const active = ['frontend', 'backend'].some((role) => {
+      const service = services[role]
+      return service && (service.status === 'running' || service.status === 'starting')
+    }) || !!build
+    return { workspace, key, services, build, active }
+  }
+
+  // Lightweight status used by the composer banner and the session-row badge.
+  // With a sessionId it resolves that session's workspace server-side; without
+  // one it aggregates every workspace known to the dev manager or build tracker.
+  async function handleOverview(sessionId) {
+    if (sessionId) {
+      const workspace = await workspaceForSession(sessionId)
+      return { ...overviewForWorkspace(workspace), polledAt: new Date().toISOString() }
+    }
+    const keys = new Set()
+    for (const item of devServer.snapshot()) keys.add(item.workspace)
+    for (const key of activeJobs.keys()) keys.add(key)
+    const workspaces = []
+    for (const key of keys) workspaces.push(overviewForWorkspace(key))
+    return { workspaces, polledAt: new Date().toISOString() }
+  }
+
+  async function handleDevCommand(workspace, body) {
+    const services = body && typeof body === 'object' ? body : {}
+    const patch = { devServices: {} }
+    for (const role of ['frontend', 'backend']) {
+      const entry = services[role]
+      if (!entry || typeof entry !== 'object') continue
+      const value = {}
+      if (typeof entry.project === 'string') value.project = entry.project.trim()
+      if (typeof entry.command === 'string') value.command = entry.command.trim()
+      patch.devServices[role] = value
+    }
+    const config = await updateConfig(ctx, { workspace, patch })
+    return { config: config.devServices }
+  }
+
+  async function handleDevAction(workspace, role, action, body) {
+    if (role !== 'frontend' && role !== 'backend') {
+      throw new ApiError(400, 'BAD_ROLE', '未知的服务角色。')
+    }
+    if (action === 'stop') return { service: await devServer.stop(workspace, role) }
+    const spec = await resolveDevSpec(workspace, role, body)
+    if (action === 'start') return { service: await devServer.start(workspace, role, spec) }
+    if (action === 'restart') return { service: await devServer.restart(workspace, role, spec) }
+    throw new ApiError(400, 'BAD_ACTION', '未知的服务操作。')
+  }
+
+  async function handleDevAll(workspace, action, body) {
+    const results = {}
+    for (const role of ['frontend', 'backend']) {
+      const roleBody = body && typeof body[role] === 'object' ? body[role] : {}
+      try {
+        if (action === 'stop') {
+          results[role] = { service: await devServer.stop(workspace, role) }
+        } else {
+          const spec = await resolveDevSpec(workspace, role, roleBody)
+          results[role] = action === 'restart'
+            ? { service: await devServer.restart(workspace, role, spec) }
+            : { service: await devServer.start(workspace, role, spec) }
+        }
+      } catch (error) {
+        results[role] = { service: devServer.state(workspace)[role], error: errorMessage(error) }
+      }
+    }
+    return { results }
+  }
+
   async function route(req, res) {
     const url = new URL(String(req.url), 'http://localhost')
     let route = url.pathname.slice(API_PREFIX.length) || '/'
@@ -313,6 +478,14 @@ export function createReleaseWebApi(ctx, { tracked = (task) => task } = {}) {
         return sendJson(res, 200, {
           ok: true, workspace, job: publicJob(jobs.get(key) || null), history: history.get(key) || [],
         })
+      }
+      if (route === '/devserver/state') {
+        const workspace = await workspaceForSession(url.searchParams.get('sessionId'))
+        const since = Number.parseInt(url.searchParams.get('since') || '0', 10)
+        return sendJson(res, 200, { ok: true, ...(await handleDevState(workspace, since)) })
+      }
+      if (route === '/overview') {
+        return sendJson(res, 200, { ok: true, ...(await handleOverview(url.searchParams.get('sessionId'))) })
       }
       throw new ApiError(404, 'NOT_FOUND', '未知的接口。')
     }
@@ -354,6 +527,17 @@ export function createReleaseWebApi(ctx, { tracked = (task) => task } = {}) {
       controller.abort()
       return sendJson(res, 200, { ok: true, canceled: true, job: publicJob(active) })
     }
+    if (route === '/devserver/command') {
+      return sendJson(res, 200, { ok: true, ...(await handleDevCommand(workspace, body)) })
+    }
+    if (route === '/devserver/start' || route === '/devserver/stop' || route === '/devserver/restart') {
+      const action = route.split('/').pop()
+      return sendJson(res, 200, { ok: true, ...(await handleDevAction(workspace, body.role, action, body)) })
+    }
+    if (route === '/devserver/start-all' || route === '/devserver/stop-all' || route === '/devserver/restart-all') {
+      const action = route.split('/').pop().replace(/-all$/, '')
+      return sendJson(res, 200, { ok: true, ...(await handleDevAll(workspace, action, body)) })
+    }
     throw new ApiError(404, 'NOT_FOUND', '未知的接口。')
   }
 
@@ -377,6 +561,7 @@ export function createReleaseWebApi(ctx, { tracked = (task) => task } = {}) {
     for (const controller of controllers.values()) {
       try { controller.abort() } catch {}
     }
+    void devServer.dispose()
   }
 
   const register = () => ctx.webServer.register({

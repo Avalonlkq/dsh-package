@@ -10,6 +10,58 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const API_PREFIX = '/api/release-kit'
 
+    // Styles for the slot occupants (composer banner + session-row badge) that
+    // render outside .rk-view. Kept separate so each slot component can inject
+    // just this subset via a plain <style> element (no DSH-internal dependency).
+    const SLOT_CSS = `
+.rk-slot {
+  --rk-accent: var(--dsw-alias-accent, #79a2ff);
+  --rk-green: #53d18f;
+  --rk-amber: #f2b855;
+  --rk-border: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.09));
+  --rk-text: var(--dsw-alias-text-primary, #eef0f4);
+  --rk-muted: var(--dsw-alias-text-secondary, #98a0ae);
+  --rk-faint: #737b8a;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color-scheme: dark;
+}
+/* The banner lives in the composer footer row next to the token/step counters,
+   so it must read as plain inline metadata: no box, no fill, no bold label. */
+.rk-banner {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 0; margin: 0; border: 0; background: none;
+  font-size: 12px; line-height: 1.2; font-weight: 400; color: var(--rk-muted);
+  white-space: nowrap; vertical-align: middle;
+}
+.rk-banner-sep { color: var(--rk-faint); }
+.rk-banner-label { display: inline-flex; align-items: center; gap: 5px; font-weight: 400; color: var(--rk-muted); }
+.rk-banner-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--rk-green); box-shadow: none; flex: none; }
+.rk-banner-dot.rk-dot-pending { background: var(--rk-amber); }
+.rk-banner-dot.rk-dot-warn { background: var(--rk-amber); }
+.rk-banner-item { display: inline-flex; align-items: center; gap: 5px; color: var(--rk-muted); }
+.rk-banner-link { color: var(--rk-muted); text-decoration: none; cursor: pointer; }
+.rk-banner-link:hover { color: var(--rk-accent); text-decoration: underline; }
+.rk-banner-build { color: var(--rk-amber); }
+.rk-row-badge { display: inline-flex; align-items: center; gap: 3px; }
+.rk-badge-mini { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; font-size: 10px; line-height: 1; font-weight: 600; }
+.rk-badge-mini.rk-mini-dev { background: rgba(83, 209, 143, 0.16); color: var(--rk-green); }
+.rk-badge-mini.rk-mini-build { background: rgba(242, 184, 85, 0.16); color: var(--rk-amber); }
+`
+
+    // Inject the slot styles into <head> exactly once. Slot occupants render
+    // outside .rk-view, so View's inline <style> doesn't cover them.
+    let slotCssInjected = false
+    function ensureSlotCss() {
+      if (slotCssInjected) return
+      slotCssInjected = true
+      try {
+        const el = document.createElement('style')
+        el.setAttribute('data-release-kit-slot', '')
+        el.textContent = SLOT_CSS
+        document.head.appendChild(el)
+      } catch (e) { /* headless / no DOM: ignore */ }
+    }
+
     const CSS = `
 .rk-view {
   --rk-bg: var(--dsw-alias-bg-l1, #131416);
@@ -199,9 +251,27 @@ window.__ModuleLoader__.load({
 .rk-modal-note { color: var(--rk-faint) !important; font-size: 11.5px !important; margin-bottom: 16px !important; }
 .rk-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .rk-foot { margin-top: 18px; text-align: center; color: var(--rk-faint); font-size: 10.5px; }
+/* ---- Dev services tab ---- */
+.rk-dev-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.rk-section-title { margin: 0; font-size: 16px; font-weight: 620; letter-spacing: -0.01em; }
+.rk-dev-toolbar p { margin: 5px 0 0; }
+.rk-dev-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.rk-dev-card { display: flex; flex-direction: column; gap: 12px; }
+.rk-dev-fields { display: grid; gap: 10px; }
+.rk-dev-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.rk-dev-meta { color: var(--rk-faint); font-size: 11px; margin-left: 2px; }
+.rk-dev-log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--rk-border); padding-top: 11px; }
+.rk-dev-log-title { color: var(--rk-muted); font-size: 11.5px; font-weight: 500; }
+.rk-dev-log { height: 300px; overflow-y: auto; border: 1px solid var(--rk-border); border-radius: 10px; background: #0d0f13; padding: 8px 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.rk-dev-log-line { display: grid; grid-template-columns: 64px 36px minmax(0, 1fr); align-items: start; gap: 7px; padding: 3px 11px; font-size: 11.5px; line-height: 1.55; }
+.rk-dev-log-line:hover { background: rgba(255, 255, 255, 0.025); }
+.rk-dev-log-tag { color: #7c90b6; font-size: 10px; white-space: nowrap; padding-top: 1px; }
+.rk-dev-log-tag.rk-dev-log-err { color: var(--rk-amber); }
+.rk-dev-log-line .rk-log-msg { color: #bcc5d4; white-space: pre-wrap; word-break: break-word; min-width: 0; }
+.rk-dev-hint { color: var(--rk-faint); font-size: 11px; line-height: 1.55; }
 @media (max-width: 900px) {
   .rk-shell { padding: 20px 16px 48px; }
-  .rk-grid, .rk-build-grid { grid-template-columns: minmax(0, 1fr); }
+  .rk-grid, .rk-build-grid, .rk-dev-grid { grid-template-columns: minmax(0, 1fr); }
   .rk-header { flex-direction: column; gap: 10px; }
   .rk-header-actions { padding-top: 0; justify-content: flex-start; }
   .rk-workspace { max-width: 100%; }
@@ -212,6 +282,10 @@ window.__ModuleLoader__.load({
   .rk-log-line { grid-template-columns: 52px 38px 6px minmax(0, 1fr); gap: 5px; padding-left: 8px; padding-right: 8px; }
   .rk-toast { right: 16px; bottom: 16px; }
 }
+
+/* Slot occupants (composer banner + session-row badge) render outside .rk-view,
+   so they define their own scoped theme tokens from the DSH alias variables. */
+${SLOT_CSS}
 `
 
     class ApiFailure extends Error {
@@ -313,6 +387,16 @@ window.__ModuleLoader__.load({
       if (!value) return ''
       const parts = String(value).split(/[\\/]+/).filter(Boolean)
       return parts.length ? parts[parts.length - 1] : String(value)
+    }
+
+    // Dev/build servers emit ANSI colour escapes; strip them so log lines stay
+    // readable instead of showing literal [32m sequences.
+    const ANSI_OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+    const ANSI_CSI = /\x1b\[[0-9;?]*[A-Za-z]/g
+    const ANSI_ESC = /\x1b[@-Z\\-_]/g
+    function stripAnsi(text) {
+      return String(text == null ? '' : text)
+        .replace(ANSI_OSC, '').replace(ANSI_CSI, '').replace(ANSI_ESC, '')
     }
 
     function formatTime(iso) {
@@ -817,7 +901,7 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'rk-log-time' }, formatTime(event.at)),
                           h('span', { className: 'rk-log-stage', title: event.stage || '' }, stageLabel(event.stage)),
                           h('span', { className: 'rk-log-dot rk-level-' + level }),
-                          h('div', { className: 'rk-log-msg' }, event.message || ''))
+                          h('div', { className: 'rk-log-msg' }, stripAnsi(event.message || '')))
                       }),
                       running
                         ? h('div', { className: 'rk-log-wait' },
@@ -875,6 +959,163 @@ window.__ModuleLoader__.load({
             props.starting ? '正在启动…' : (force ? '确认强制打包' : '确认开始打包')))))
     }
 
+    const DEV_STATUS_LABELS = {
+      running: '运行中', starting: '启动中', exited: '已退出', stopped: '已停止', error: '异常',
+    }
+
+    function DevServiceCard(props) {
+      const { label, icon, service, candidates, draft, onChange, busy, onAction, onCopy } = props
+      const logRef = useRef(null)
+      const status = service ? service.status : 'stopped'
+      const running = status === 'running' || status === 'starting'
+      const up = serviceUp(service)
+      const starting = running && !up
+      const tone = up ? 'running' : (starting ? 'running' : (status === 'error' ? 'error' : (status === 'exited' ? 'warn' : 'idle')))
+      const badgeText = up
+        ? (service.portUnknown
+          ? '已启动（端口未知）'
+          : (service.portUnreachable ? '已启动（端口未响应）' : '已启动'))
+        : (starting ? '启动中' : (DEV_STATUS_LABELS[status] || status))
+      const lines = service && Array.isArray(service.lines) ? service.lines : []
+
+      useEffect(() => {
+        const node = logRef.current
+        if (node) node.scrollTop = node.scrollHeight
+      }, [lines.length])
+
+      return h('div', { className: 'rk-card rk-dev-card' },
+        h('div', { className: 'rk-card-head' },
+          h('div', null,
+            h('h3', { className: 'rk-card-title' }, h('span', { className: 'rk-step' }, icon), label),
+            h('p', { className: 'rk-card-sub' }, running
+              ? (up
+                ? `${service.port ? `端口 ${service.port}${service.portUnreachable ? '（探测无响应）' : ''}，` : ''}进程自 ${formatTime(service.startedAt)} 起运行，日志实时刷新。`
+                : `进程自 ${formatTime(service.startedAt)} 起运行，正在等待端口就绪…`)
+              : (service && status === 'exited'
+                ? `进程已退出（代码 ${service.exitCode === null ? '—' : service.exitCode}），点“重启”可再次启动。`
+                : '选择工程与启动命令后点“启动”。'))),
+          h('span', { className: 'rk-badge rk-badge-' + tone }, badgeText)),
+        h('div', { className: 'rk-dev-fields' },
+          h('div', { className: 'rk-field' },
+            h('label', { className: 'rk-label' }, '工程'),
+            h('select', {
+              className: 'rk-select', value: draft.project || '',
+              onChange: (event) => onChange('project', event.target.value), disabled: !!busy,
+            },
+              h('option', { value: '' }, '自动识别'),
+              (candidates || []).map((project) => h('option', {
+                key: project.path, value: project.path,
+              }, `${project.name || shortPath(project.path)} · ${shortPath(project.path)}`)))),
+          h('div', { className: 'rk-field' },
+            h('label', { className: 'rk-label' }, '启动命令'),
+            h('input', {
+              className: 'rk-input rk-mono', value: draft.command || '',
+              placeholder: '例如 npm run dev / mvn spring-boot:run',
+              onChange: (event) => onChange('command', event.target.value), disabled: !!busy,
+            }))),
+        h('div', { className: 'rk-dev-actions' },
+          running
+            ? h('button', {
+              type: 'button', className: 'rk-btn rk-btn-danger', disabled: !!busy,
+              onClick: () => onAction('stop'),
+            }, busy ? '处理中…' : '停止')
+            : h('button', {
+              type: 'button', className: 'rk-btn rk-btn-primary', disabled: !!busy,
+              onClick: () => onAction('start'),
+            }, busy ? '处理中…' : '启动'),
+          h('button', {
+            type: 'button', className: 'rk-btn', disabled: !!busy || !service,
+            onClick: () => onAction('restart'),
+          }, '重启'),
+          h('span', { className: 'rk-dev-meta' }, service
+            ? `启动于 ${formatTime(service.startedAt)} · ${lines.length} 行日志`
+            : '尚未启动')),
+        service && service.error
+          ? h('div', { className: 'rk-alert rk-alert-error' },
+            h('span', { className: 'rk-alert-icon' }, '!'), h('span', null, service.error))
+          : null,
+        h('div', { className: 'rk-dev-log-head' },
+          h('span', { className: 'rk-dev-log-title' }, '运行日志'),
+          h('button', {
+            type: 'button', className: 'rk-btn rk-btn-ghost rk-btn-sm',
+            disabled: !lines.length, onClick: () => onCopy(lines.map((line) => line.text).join('\n')),
+          }, '复制')),
+        h('div', { className: 'rk-dev-log', ref: logRef },
+          lines.length
+            ? lines.map((line) => h('div', { key: line.i, className: 'rk-dev-log-line' },
+              h('span', { className: 'rk-log-time' }, formatTime(line.at)),
+              h('span', {
+                className: 'rk-dev-log-tag' + (line.stream === 'stderr' ? ' rk-dev-log-err' : ''),
+              }, line.stream === 'stderr' ? 'ERR' : 'OUT'),
+              h('span', { className: 'rk-log-msg' }, stripAnsi(line.text))))
+            : h('div', { className: 'rk-log-empty' }, '暂无日志，启动后实时显示。')))
+    }
+
+    function DevPanel(props) {
+      const { data, loading, error, drafts, dirty, busy, onChange, onSave, onAction, onAll, onCopy } = props
+      const candidates = (data && data.candidates) || {}
+      const services = (data && data.services) || {}
+      const toolchain = data && data.toolchain
+      const anyRunning = ['frontend', 'backend'].some((role) => {
+        const service = services[role]
+        return service && (service.status === 'running' || service.status === 'starting')
+      })
+      return h('div', null,
+        h('div', { className: 'rk-dev-toolbar' },
+          h('div', null,
+            h('h2', { className: 'rk-section-title' }, '开发服务'),
+            h('p', { className: 'rk-card-sub' },
+              '扫描当前工作区识别前后端工程与启动命令，可手动修改后单独或一键启停。进程在 Host 后台运行，不依赖当前会话。')),
+          h('div', { className: 'rk-btn-row' },
+            h('button', {
+              type: 'button', className: 'rk-btn rk-btn-primary',
+              disabled: !!busy || loading, onClick: () => onAll('start-all'),
+            }, '一键启动全部'),
+            h('button', {
+              type: 'button', className: 'rk-btn rk-btn-warn',
+              disabled: !!busy || loading || !anyRunning, onClick: () => onAll('restart-all'),
+            }, '一键重启全部'),
+            h('button', {
+              type: 'button', className: 'rk-btn rk-btn-danger',
+              disabled: !!busy || loading || !anyRunning, onClick: () => onAll('stop-all'),
+            }, '一键停止全部'))),
+        toolchain && (!toolchain.npm && !toolchain.yarn)
+          ? h('div', { className: 'rk-alert rk-alert-warn' },
+            h('span', { className: 'rk-alert-icon' }, '!'),
+            h('span', null, '未检测到可用的前端包管理器，前端服务可能无法启动；请在“配置与工程”中检查工具路径。'))
+          : null,
+        error
+          ? h('div', { className: 'rk-alert rk-alert-error' },
+            h('span', { className: 'rk-alert-icon' }, '!'), h('span', null, error))
+          : null,
+        loading && !data
+          ? h('div', { className: 'rk-card rk-center' },
+            h('span', { className: 'rk-spinner' }), h('div', { className: 'rk-center-title' }, '正在识别开发服务…'))
+          : h('div', { className: 'rk-dev-grid' },
+            h(DevServiceCard, {
+              label: '前端服务', icon: 'F',
+              service: services.frontend, candidates: candidates.frontend,
+              draft: drafts.frontend || {}, busy: busy === 'frontend',
+              onChange: (key, value) => onChange('frontend', key, value),
+              onAction: (action) => onAction('frontend', action), onCopy,
+            }),
+            h(DevServiceCard, {
+              label: '后端服务', icon: 'B',
+              service: services.backend, candidates: candidates.backend,
+              draft: drafts.backend || {}, busy: busy === 'backend',
+              onChange: (key, value) => onChange('backend', key, value),
+              onAction: (action) => onAction('backend', action), onCopy,
+            })),
+        h('div', { className: 'rk-form-footer' },
+          h('span', { className: 'rk-save-state' + (dirty ? ' rk-dirty' : '') },
+            h('span', { className: 'rk-mini-dot' }),
+            dirty ? '启动配置有未保存的修改' : '启动配置已保存'),
+          h('button', {
+            type: 'button', className: 'rk-btn rk-btn-primary',
+            disabled: !dirty || !!busy, onClick: onSave,
+          }, busy === 'save' ? '保存中…' : '保存启动配置')))
+    }
+
     function View(props) {
       const sessionId = props.sessionId || ''
       const [phase, setPhase] = useState('loading')
@@ -905,6 +1146,15 @@ window.__ModuleLoader__.load({
       const [confirmPlanLoading, setConfirmPlanLoading] = useState(false)
       const [pollError, setPollError] = useState('')
       const [toast, setToast] = useState(null)
+      const [devData, setDevData] = useState(null)
+      const [devLoading, setDevLoading] = useState(false)
+      const [devError, setDevError] = useState('')
+      const [devBusy, setDevBusy] = useState('')
+      const [devDrafts, setDevDrafts] = useState(() => ({
+        frontend: { project: '', command: '' }, backend: { project: '', command: '' },
+      }))
+      const [devDirty, setDevDirty] = useState(false)
+      const devDirtyRef = useRef(false)
 
       const notify = useCallback((type, message) => {
         setToast({ type, message, key: Date.now() + Math.random() })
@@ -963,6 +1213,113 @@ window.__ModuleLoader__.load({
           setPlanState({ loading: false, error: error.message || String(error) })
         }
       }, [sessionId])
+
+      const loadDev = useCallback(async (signal) => {
+        if (!sessionId) return
+        setDevLoading(true)
+        try {
+          const query = `sessionId=${encodeURIComponent(sessionId)}&since=0`
+          const data = await api(`/devserver/state?${query}`, { signal })
+          if (signal && signal.aborted) return
+          setDevData(data)
+          setDevError('')
+          if (!devDirtyRef.current) {
+            const next = {}
+            for (const role of ['frontend', 'backend']) {
+              const configured = (data.config && data.config[role]) || {}
+              const suggested = (data.suggestions && data.suggestions[role]) || {}
+              next[role] = {
+                project: configured.project || suggested.project || '',
+                command: configured.command || suggested.command || '',
+              }
+            }
+            setDevDrafts(next)
+          }
+        } catch (error) {
+          if (error && error.name === 'AbortError') return
+          if (signal && signal.aborted) return
+          setDevError(error.message || String(error))
+        } finally {
+          setDevLoading(false)
+        }
+      }, [sessionId])
+
+      const changeDevDraft = useCallback((role, key, value) => {
+        devDirtyRef.current = true
+        setDevDirty(true)
+        setDevDrafts((previous) => ({
+          ...previous, [role]: { ...(previous[role] || {}), [key]: value },
+        }))
+      }, [])
+
+      const saveDevConfig = useCallback(async () => {
+        if (!sessionId) return
+        setDevBusy('save')
+        try {
+          const body = { sessionId }
+          for (const role of ['frontend', 'backend']) {
+            const draftValue = devDrafts[role] || {}
+            body[role] = { project: draftValue.project || '', command: draftValue.command || '' }
+          }
+          await api('/devserver/command', { method: 'POST', body })
+          devDirtyRef.current = false
+          setDevDirty(false)
+          notify('success', '开发服务启动配置已保存。')
+          await loadDev()
+        } catch (error) {
+          notify('error', error.message || String(error))
+        } finally {
+          setDevBusy('')
+        }
+      }, [sessionId, devDrafts, loadDev, notify])
+
+      const runDevAction = useCallback(async (action, role) => {
+        if (!sessionId) return
+        setDevBusy(role || 'all')
+        try {
+          const body = { sessionId }
+          if (role) {
+            body.role = role
+            const draftValue = devDrafts[role] || {}
+            body.project = draftValue.project || ''
+            body.command = draftValue.command || ''
+          } else {
+            for (const item of ['frontend', 'backend']) {
+              const draftValue = devDrafts[item] || {}
+              body[item] = { project: draftValue.project || '', command: draftValue.command || '' }
+            }
+          }
+          const data = await api(`/devserver/${action}`, { method: 'POST', body })
+          const verb = action.replace('-all', '').replace('start', '启动').replace('stop', '停止').replace('restart', '重启')
+          if (data.results && Object.values(data.results).some((result) => result.error)) {
+            const failed = Object.entries(data.results).filter(([, result]) => result.error)
+            notify('error', `${verb}未完成：${failed.map(([item, result]) => `${item} ${result.error}`).join('；')}`)
+          } else {
+            notify('success', `已${verb}${role ? (role === 'frontend' ? '前端服务' : '后端服务') : '全部开发服务'}。`)
+          }
+          await loadDev()
+        } catch (error) {
+          notify('error', error.message || String(error))
+        } finally {
+          setDevBusy('')
+        }
+      }, [sessionId, devDrafts, loadDev, notify])
+
+      // Poll dev service status and logs while the dev tab is visible.
+      useEffect(() => {
+        if (tab !== 'dev' || !sessionId || phase !== 'ready') return undefined
+        let stopped = false
+        let timer = null
+        const tick = async () => {
+          await loadDev()
+          if (!stopped) timer = setTimeout(tick, 1500)
+        }
+        void tick()
+        return () => {
+          stopped = true
+          if (timer) clearTimeout(timer)
+        }
+      }, [tab, sessionId, phase, loadDev])
 
       // Initial load + light auto-refresh of the read-only analysis.
       useEffect(() => {
@@ -1256,6 +1613,11 @@ window.__ModuleLoader__.load({
                 onClick: () => setTab('config'),
               }, '配置与工程'),
               h('button', {
+                type: 'button', role: 'tab', 'aria-selected': tab === 'dev',
+                className: 'rk-tab' + (tab === 'dev' ? ' rk-tab-active' : ''),
+                onClick: () => setTab('dev'),
+              }, '开发服务'),
+              h('button', {
                 type: 'button', role: 'tab', 'aria-selected': tab === 'build',
                 className: 'rk-tab' + (tab === 'build' ? ' rk-tab-active' : ''),
                 onClick: () => setTab('build'),
@@ -1269,6 +1631,14 @@ window.__ModuleLoader__.load({
                 projects, scan, onScan: () => { if (!dirty) void runScan() },
                 plan, planState, onPlan: () => { if (!dirty) void runPlan() },
                 onGoBuild: () => setTab('build'), onCopy: handleCopy,
+              })
+            : tab === 'dev'
+            ? h(DevPanel, {
+                data: devData, loading: devLoading, error: devError,
+                drafts: devDrafts, dirty: devDirty, busy: devBusy,
+                onChange: changeDevDraft, onSave: saveDevConfig,
+                onAction: (role, action) => runDevAction(action, role),
+                onAll: (action) => runDevAction(action, null), onCopy: handleCopy,
               })
             : h(BuildPanel, {
                 job, history, plan, dirty, cancelRequested, starting, pollError,
@@ -1298,6 +1668,158 @@ window.__ModuleLoader__.load({
     }
 
     exports.View = View
+
+    // Poll the lightweight /overview endpoint for one session's workspace.
+    // Used by both the composer banner and the session-row badge; the timer is
+    // cleared and the in-flight request aborted on unmount to avoid leaks.
+    function useOverview(sessionId, intervalMs) {
+      const [data, setData] = useState(null)
+      useEffect(() => {
+        if (!sessionId) {
+          setData(null)
+          return undefined
+        }
+        let alive = true
+        let controller = null
+        const tick = async () => {
+          controller = new AbortController()
+          try {
+            const result = await api('/overview?sessionId=' + encodeURIComponent(sessionId), { signal: controller.signal })
+            if (alive) setData(result)
+          } catch (error) {
+            if (alive && !(error && error.name === 'AbortError')) setData(null)
+          }
+        }
+        void tick()
+        const timer = setInterval(tick, intervalMs)
+        return () => {
+          alive = false
+          clearInterval(timer)
+          try { controller && controller.abort() } catch {}
+        }
+      }, [sessionId, intervalMs])
+      return data
+    }
+
+    // A service is "up" once its port accepts connections (ready), or once the
+    // host gave up waiting (portUnknown / portUnreachable). Status alone is not
+    // enough: the process can be alive while its port is still binding.
+    function serviceUp(service) {
+      return !!service
+        && (service.ready === true || service.portUnknown === true || service.portUnreachable === true)
+    }
+
+    function serviceStateText(service) {
+      if (!service) return ''
+      if (service.portUnknown === true) return '已启动（端口未知）'
+      if (service.portUnreachable === true) return '已启动（端口未响应）'
+      if (service.ready === true) return '已启动'
+      if (service.status === 'starting' || service.status === 'running') return '启动中…'
+      return ''
+    }
+
+    function overviewActive(data) {
+      if (!data) return false
+      const services = data.services || {}
+      const devActive = ['frontend', 'backend'].some((role) => {
+        const service = services[role]
+        return service && (service.status === 'running' || service.status === 'starting')
+      })
+      const building = !!(data.build && data.build.status === 'running')
+      return devActive || building
+    }
+
+    // Full-width informational bar above the composer of the active session.
+    // Shows a clickable frontend URL (opens the default browser) and the
+    // backend port, plus a build-in-progress note when applicable.
+    function DevStatusBanner(props) {
+      ensureSlotCss()
+      const sessionId = props.sessionId || ''
+      const data = useOverview(sessionId, 4000)
+      if (!overviewActive(data)) return null
+      const services = data.services || {}
+      const frontend = services.frontend
+      const backend = services.backend
+      const frontendOn = serviceUp(frontend)
+      const backendOn = serviceUp(backend)
+      const building = !!(data.build && data.build.status === 'running')
+      const frontendPending = !frontendOn && frontend
+        && (frontend.status === 'running' || frontend.status === 'starting')
+      const backendPending = !backendOn && backend
+        && (backend.status === 'running' || backend.status === 'starting')
+      const anyPending = frontendPending || backendPending
+      const anyWarn = [frontend, backend].some((service) => service
+        && serviceUp(service)
+        && (service.portUnknown === true || service.portUnreachable === true))
+      const items = []
+      if (frontendOn && frontend.url) {
+        items.push(h('a', {
+          key: 'fe', className: 'rk-banner-link', href: frontend.url,
+          target: '_blank', rel: 'noopener noreferrer',
+          title: '在默认浏览器打开前端',
+        }, `前端 ${frontend.url}`))
+      } else if (frontendOn) {
+        items.push(h('span', { key: 'fe', className: 'rk-banner-item' },
+          frontend.port
+            ? `前端端口 ${frontend.port}${frontend.portUnreachable ? '（未响应）' : ''}`
+            : '前端已启动'))
+      } else if (frontendPending) {
+        items.push(h('span', { key: 'fe', className: 'rk-banner-item' }, '前端启动中…'))
+      }
+      if (backendOn && backend.port) {
+        items.push(h('span', { key: 'be', className: 'rk-banner-item' },
+          `后端端口 ${backend.port}${backend.portUnreachable ? '（未响应）' : ''}`))
+      } else if (backendOn) {
+        items.push(h('span', { key: 'be', className: 'rk-banner-item' }, '后端已启动'))
+      } else if (backendPending) {
+        items.push(h('span', { key: 'be', className: 'rk-banner-item' }, '后端启动中…'))
+      }
+      if (building) {
+        items.push(h('span', { key: 'build', className: 'rk-banner-item rk-banner-build' },
+          `打包中${data.build.stage ? ` · ${STAGE_LABELS[data.build.stage] || data.build.stage}` : ''}`))
+      }
+      const children = [h('span', { key: 'label', className: 'rk-banner-label' },
+        h('span', {
+          className: 'rk-banner-dot' + (anyPending ? ' rk-dot-pending' : (anyWarn ? ' rk-dot-warn' : '')),
+        }), '开发服务')]
+      items.forEach((item, index) => {
+        if (index > 0) children.push(h('span', { key: `sep${index}`, className: 'rk-banner-sep' }, '·'))
+        children.push(item)
+      })
+      return h('div', { className: 'rk-slot rk-banner' }, children)
+    }
+
+    // Small trailing badge on each session row: a green dot when that
+    // session's workspace has a live dev service, an amber dot while packaging.
+    function SessionDevBadge(props) {
+      ensureSlotCss()
+      const sessionId = props.sessionId || ''
+      const data = useOverview(sessionId, 6000)
+      if (!overviewActive(data)) return null
+      const services = data.services || {}
+      const running = ['frontend', 'backend'].filter((role) => serviceUp(services[role]))
+      const building = !!(data.build && data.build.status === 'running')
+      const parts = []
+      if (running.length) {
+        const detail = running.map((role) => {
+          const service = services[role]
+          const port = service.port ? ` :${service.port}` : ''
+          const flag = service.portUnreachable ? '（未响应）' : (service.portUnknown ? '（端口未知）' : '')
+          return `${role === 'frontend' ? '前端' : '后端'}${port}${flag}`
+        }).join('，')
+        parts.push(`开发服务运行中 · ${detail}`)
+      }
+      if (building) parts.push('正在打包')
+      const title = parts.join('；')
+      return h('span', { className: 'rk-slot rk-row-badge', title },
+        running.length
+          ? h('span', { className: 'rk-badge-mini rk-mini-dev' }, '●')
+          : null,
+        building
+          ? h('span', { className: 'rk-badge-mini rk-mini-build' }, '●')
+          : null)
+    }
+
     exports.apply = function apply(ctx) {
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view',
@@ -1306,6 +1828,20 @@ window.__ModuleLoader__.load({
         label: () => '打包发布',
         inject: (sessionId) => ({ sessionId }),
       }, View))
+      ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock',
+        id: 'release-kit-dev-status',
+        order: 20,
+        label: () => '开发服务状态',
+        inject: (sessionId) => ({ sessionId }),
+      }, DevStatusBanner))
+      ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+        name: 'sidebar.session.row.trailing',
+        id: 'release-kit-dev-badge',
+        order: 20,
+        label: () => '开发服务状态',
+        inject: () => ({}),
+      }, SessionDevBadge))
     }
     exports.inject = ['slots']
     return module.exports

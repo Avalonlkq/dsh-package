@@ -39,3 +39,7 @@ After the user clicks Build, a status notice arrives on the next turn. If it say
 - The user only asks how packaging works, or wants a plain build of one module: answer directly, no card.
 - No git changes are detected (`changedModules` empty and no SQL): say there is nothing to package; do not offer a card.
 - The user declines or asks for text only: stay silent on cards for the rest of this conversation.
+
+## Dev services (Web GUI, not this workflow)
+
+The Web panel's 「开发服务」 tab detects frontend/backend dev start commands in the workspace and can start/stop/restart them individually or all at once, with live logs. If the user asks to run/stop the dev servers rather than package a release, point them to that tab; these tools do not manage dev processes.

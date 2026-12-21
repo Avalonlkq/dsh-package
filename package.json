@@ -15,6 +15,7 @@
     "README.md",
     "index.js",
     "core.js",
+    "devserver.js",
     "host-api.js",
     "client.js",
     "cordis.patch.yml",
