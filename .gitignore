@@ -1,0 +1,61 @@
+# ============================================================
+# SmartCanteen 统一 .gitignore
+# 本项目由多个子仓库合并而来，各子项目原有 .gitignore 已删除，
+# 忽略规则统一在此维护（规则不带前导斜杠，可匹配任意层级目录）。
+# ============================================================
+
+# ---- 操作系统 / 通用 ----
+.DS_Store
+Thumbs.db
+*.log
+*.zip
+
+# ---- IDE / 编辑器 ----
+.idea/
+*.iws
+*.iml
+*.ipr
+.vscode/
+.settings/
+.apt_generated
+.factorypath
+.project
+.springBeans
+.sts4-cache
+.tea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+ai-plan/
+
+# ---- Java / Maven / Spring Boot（canteen-admin-spring、canteen-dingtalk-spring）----
+HELP.md
+target/
+!.mvn/wrapper/maven-wrapper.jar
+.mvn/timing.properties
+
+# ---- NetBeans ----
+/nbproject/private/
+nbbuild/
+nbdist/
+.nb-gradle/
+
+# ---- Node / 前端（canteen-admin-vue、canteen-dingtalk-miniapp）----
+node_modules/
+dist/
+.env.local
+.env.*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+# 钉钉小程序不使用 npm lock；管理后台继续保留 package-lock.json
+canteen-dingtalk-miniapp/package-lock.json
+
+# ---- Android（canteen-android）----
+.gradle/
+local.properties
+build/
+captures/
+.externalNativeBuild/
